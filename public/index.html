@@ -119,8 +119,8 @@
         </div>
 
         <div id="demoVoice" class="panel">
-          <h2>Český neuralní hlas</h2>
-          <p>Test používá pouze serverový MP3 hlas <b>cs-CZ-VlastaNeural</b>.</p>
+          <h2>Český hlas</h2>
+          <p>Přirozený český hlas s automatickou místní zálohou.</p>
           <label for="voiceSelect">Hlas</label>
           <select id="voiceSelect">
             <option value="cs-CZ-VlastaNeural" selected>Vlasta Neural — ženský český hlas</option>
@@ -172,7 +172,9 @@
 
     async function playServerCzech(text) {
       ttsMessage.textContent = 'Generuji český MP3 hlas...';
+      if (audioPlayer.src.startsWith('blob:')) URL.revokeObjectURL(audioPlayer.src);
       audioPlayer.removeAttribute('src');
+      audioPlayer.load();
       const res = await fetch('/api/tts/czech', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -180,18 +182,19 @@
       });
       if (!res.ok) {
         const data = await res.json().catch(() => ({}));
-        throw new Error(data.message || data.error || 'TTS selhal');
+        throw new Error(res.status === 429 ? 'Hlas se právě připravuje. Zkuste to za chvíli.' : 'Český hlas je momentálně nedostupný.');
       }
       const blob = await res.blob();
       const url = URL.createObjectURL(blob);
       audioPlayer.src = url;
-      ttsMessage.textContent = 'Český MP3 hlas je připravený.';
+      const engine = res.headers.get('X-TTS-Engine');
+      ttsMessage.textContent = engine === 'piper' ? 'Připraveno — místní český hlas Jirka.' : engine === 'espeak-ng' ? 'Připraveno — základní český hlas.' : 'Český MP3 hlas je připravený.';
       try { await audioPlayer.play(); } catch { ttsMessage.textContent = 'Český MP3 hlas je připravený. Klikněte Play v přehrávači.'; }
     }
 
     document.getElementById('testVoiceBtn').onclick = async () => {
       try { await playServerCzech(ttsText.value); }
-      catch (error) { ttsMessage.textContent = 'Chyba českého hlasu: ' + error.message; }
+      catch (error) { ttsMessage.textContent = error.message === 'Hlas se právě připravuje. Zkuste to za chvíli.' ? error.message : 'Český hlas se nepodařilo přehrát. Zkuste to znovu.'; }
     };
 
     document.getElementById('sendAiBtn').onclick = async () => {
@@ -208,7 +211,7 @@
     speakAnswerBtn.onclick = async () => {
       if (!lastAssistantText) return;
       try { await playServerCzech(lastAssistantText); }
-      catch (error) { ttsMessage.textContent = 'Chyba českého hlasu: ' + error.message; }
+      catch (error) { ttsMessage.textContent = error.message === 'Hlas se právě připravuje. Zkuste to za chvíli.' ? error.message : 'Český hlas se nepodařilo přehrát. Zkuste to znovu.'; }
     };
 
     document.querySelectorAll('[data-example]').forEach((button) => {

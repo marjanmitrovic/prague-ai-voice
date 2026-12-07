@@ -1,4 +1,4 @@
-const CACHE_NAME = 'prague-ai-voice-admin-5.4.1';
+const CACHE_NAME = 'prague-ai-voice-admin-5.4.2';
 const SHELL_URLS = [
   '/admin-app',
   '/admin.webmanifest',

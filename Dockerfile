@@ -39,7 +39,9 @@ RUN mkdir -p /opt/piper \
 
 ENV NODE_ENV=production
 ENV PORT=3000
-ENV EDGE_TTS_PYTHON=/usr/bin/python3
+ENV OMP_NUM_THREADS=1
+ENV OPENBLAS_NUM_THREADS=1
+ENV PIPER_MODEL=/opt/piper-voices/cs_CZ-jirka-medium.onnx
 
 COPY package.json .npmrc ./
 RUN npm install --omit=dev --no-audit --no-fund

@@ -1,6 +1,6 @@
 {
   "name": "prague-ai-voice",
-  "version": "5.4.0",
+  "version": "5.4.1",
   "private": true,
   "type": "module",
   "description": "Prague AI Voice - jednoduchý admin režim pro zmeškané hovory, klienty a telefonní nastavení",
@@ -18,7 +18,7 @@
     "@fastify/rate-limit": "^10.3.0",
     "@fastify/websocket": "^11.3.0",
     "dotenv": "^16.6.1",
-    "fastify": "^5.4.0",
+    "fastify": "^5.4.1",
     "pino": "^9.7.0",
     "zod": "^3.25.76",
     "pg": "^8.13.1",

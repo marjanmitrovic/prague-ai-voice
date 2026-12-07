@@ -18,7 +18,7 @@ WORKDIR /app
 RUN apt-get update \
   && apt-get install -y --no-install-recommends python3 python3-pip ca-certificates curl espeak-ng ffmpeg \
   && rm -rf /var/lib/apt/lists/* \
-  && python3 -m pip install --break-system-packages --no-cache-dir edge-tts==7.4.2 piper-tts==1.4.0
+  && python3 -m pip install --break-system-packages --no-cache-dir edge-tts==7.4.2 piper-tts==1.4.2 pathvalidate==3.3.1
 
 # Pin the retrained Czech neural voice, not the old Lessac-derived model.
 ARG PIPER_VOICE_REV=0ca208afc2a2ee102b1e961e72e0a7e4907be3d0

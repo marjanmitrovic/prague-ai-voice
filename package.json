@@ -1,6 +1,6 @@
 {
   "name": "prague-ai-voice",
-  "version": "5.4.1",
+  "version": "5.4.2",
   "private": true,
   "type": "module",
   "description": "Prague AI Voice - jednoduchý admin režim pro zmeškané hovory, klienty a telefonní nastavení",

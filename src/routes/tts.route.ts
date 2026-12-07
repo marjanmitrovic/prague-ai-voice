@@ -8,7 +8,7 @@ import { z } from 'zod';
 import { env } from '../config/env.js';
 
 const run = promisify(execFile);
-const voices = ['cs-CZ-VlastaNeural', 'cs-CZ-AntoninNeural'] as const;
+const voices = ['cs-CZ-Jirka', 'cs-CZ-VlastaNeural', 'cs-CZ-AntoninNeural'] as const;
 type Voice = typeof voices[number];
 type Engine = 'edge-tts' | 'piper' | 'espeak-ng';
 type Audio = { bytes: Buffer; engine: Engine; voice: string };
@@ -48,7 +48,7 @@ async function synthesize(text: string, voice: Voice, log: FastifyBaseLogger): P
   try {
     await writeFile(input, text, 'utf8');
     // Do not probe a remote voice-list endpoint for every request.
-    if (Date.now() >= edgeRetryAt) {
+    if (voice !== 'cs-CZ-Jirka' && Date.now() >= edgeRetryAt) {
       try {
         await run(edgePython, ['-m', 'edge_tts', '--voice', voice, '--rate=-4%', '--text=' + text, '--write-media', mp3], options);
         const bytes = await nonempty(mp3);
@@ -94,12 +94,14 @@ export async function ttsRoute(app: FastifyInstance): Promise<void> {
     reply.header('Cache-Control', 'no-store');
     return {
       ok: localModel || basicLocal || lastEngine !== null,
-      preferredEngine: Date.now() < edgeRetryAt ? (localModel ? 'piper' : 'espeak-ng') : 'edge-tts',
-      edgeTts: { ok: lastEngine === 'edge-tts' && Date.now() >= edgeRetryAt, voices, defaultVoice: voices[0], paidApiRequired: false },
+      preferredEngine: localModel ? 'piper' : basicLocal ? 'espeak-ng' : null,
+      edgeTts: { ok: lastEngine === 'edge-tts' && Date.now() >= edgeRetryAt, voices: voices.slice(1), defaultVoice: 'cs-CZ-VlastaNeural', paidApiRequired: false },
+      defaultVoice: voices[0],
+      externalServiceRequiredForDefault: false,
       localTts: { piperModelPresent: localModel, basicVoicePresent: basicLocal },
       lastSuccessfulEngine: lastEngine,
       browserFallbackDisabled: true,
-      upstreamReliability: 'local-fallback',
+      upstreamReliability: 'offline-default-with-optional-online-voices',
       productionRecommendation: 'Český hlas má místní zálohu bez externího API.',
       rateArgument: '--rate=-4%',
     };

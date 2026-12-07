@@ -120,12 +120,11 @@
 
         <div id="demoVoice" class="panel">
           <h2>Český hlas</h2>
-          <p>Český hlas funguje přímo na serveru, bez externí služby.</p>
+          <p>Přirozený český hlas Vlasta nebo Antonín.</p>
           <label for="voiceSelect">Hlas</label>
           <select id="voiceSelect">
-            <option value="cs-CZ-Jirka" selected>Jirka — český hlas (bez internetu)</option>
-            <option value="cs-CZ-VlastaNeural">Vlasta — online hlas se zálohou</option>
-            <option value="cs-CZ-AntoninNeural">Antonín — online hlas se zálohou</option>
+            <option value="cs-CZ-VlastaNeural" selected>Vlasta — přirozený ženský hlas</option>
+            <option value="cs-CZ-AntoninNeural">Antonín — přirozený mužský hlas</option>
           </select>
           <label for="ttsText">Text</label>
           <textarea id="ttsText">Dobrý den, dovolali jste se do Studia Aurora Praha. Jak vám mohu pomoci?</textarea>
@@ -189,7 +188,7 @@
       const url = URL.createObjectURL(blob);
       audioPlayer.src = url;
       const engine = res.headers.get('X-TTS-Engine');
-      ttsMessage.textContent = engine === 'piper' ? 'Připraveno — místní český hlas Jirka.' : engine === 'espeak-ng' ? 'Připraveno — základní český hlas.' : 'Český MP3 hlas je připravený.';
+      ttsMessage.textContent = 'Český MP3 hlas je připravený.';
       try { await audioPlayer.play(); } catch { ttsMessage.textContent = 'Český MP3 hlas je připravený. Klikněte Play v přehrávači.'; }
     }
 

@@ -13,15 +13,16 @@
   <main class="wrap">
     <section class="panel">
       <h1>Test českého neurálního hlasu</h1>
-      <p>Test používá serverový MP3 hlas s automatickou místní zálohou.</p>
+      <p>Výchozí český hlas Jirka funguje přímo na serveru, bez externí služby.</p>
       <p><a href="/admin">← Zpět do administrace</a></p>
     </section>
 
     <section class="panel">
       <label for="voice"><b>Hlas</b></label>
       <select id="voice">
-        <option value="cs-CZ-VlastaNeural">Vlasta Neural — ženský český hlas</option>
-        <option value="cs-CZ-AntoninNeural">Antonín Neural — mužský český hlas</option>
+        <option value="cs-CZ-Jirka" selected>Jirka — český hlas (bez internetu)</option>
+            <option value="cs-CZ-VlastaNeural">Vlasta — online hlas se zálohou</option>
+        <option value="cs-CZ-AntoninNeural">Antonín — online hlas se zálohou</option>
       </select>
       <label for="text"><b>Text</b></label>
       <textarea id="text">Dobrý den, dovolali jste se do Studia Aurora Praha. Jak vám mohu pomoci?</textarea>
@@ -36,7 +37,7 @@
 
     <section class="panel">
       <h2>Stav</h2>
-      <p class="note">Při výpadku externí služby se použije místní český hlas Jirka nebo základní český hlas.</p>
+      <p class="note">Výchozí hlas Jirka nepotřebuje externí službu. Při výpadku online hlasu nebo místního modelu se automaticky použije místní záloha.</p>
       <pre id="output">Zatím bez dat.</pre>
     </section>
   </main>

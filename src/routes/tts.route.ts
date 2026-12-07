@@ -1,231 +1,133 @@
-import type { FastifyInstance } from 'fastify';
-import { randomUUID } from 'node:crypto';
-import { createReadStream } from 'node:fs';
-import { mkdir, rm } from 'node:fs/promises';
+import type { FastifyInstance, FastifyBaseLogger } from 'fastify';
+import { execFile } from 'node:child_process';
+import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import { execFile } from 'node:child_process';
 import { z } from 'zod';
 import { env } from '../config/env.js';
 
-const execFileAsync = promisify(execFile);
-
-type CommandCandidate = {
-  label: string;
-  command: string;
-  baseArgs: string[];
-};
-
-type PublicTtsError = {
-  error: 'neural_tts_unavailable' | 'edge_tts_not_installed' | 'edge_tts_upstream_blocked';
-  message: string;
-  hint: string;
-};
-
-function getEdgeTtsCandidates(): CommandCandidate[] {
-  const candidates: CommandCandidate[] = [];
-  if (env.EDGE_TTS_PYTHON) {
-    candidates.push({
-      label: `${env.EDGE_TTS_PYTHON} -m edge_tts`,
-      command: env.EDGE_TTS_PYTHON,
-      baseArgs: ['-m', 'edge_tts'],
-    });
-  }
-
-  candidates.push(
-    { label: 'python3 -m edge_tts', command: 'python3', baseArgs: ['-m', 'edge_tts'] },
-    { label: 'python -m edge_tts', command: 'python', baseArgs: ['-m', 'edge_tts'] },
-    { label: 'edge-tts', command: 'edge-tts', baseArgs: [] },
-    { label: 'py -m edge_tts', command: 'py', baseArgs: ['-m', 'edge_tts'] },
-  );
-
-  const seen = new Set<string>();
-  return candidates.filter((candidate) => {
-    const key = `${candidate.command} ${candidate.baseArgs.join(' ')}`;
-    if (seen.has(key)) return false;
-    seen.add(key);
-    return true;
-  });
-}
-
-const ttsSchema = z.object({
+const run = promisify(execFile);
+const voices = ['cs-CZ-VlastaNeural', 'cs-CZ-AntoninNeural'] as const;
+type Voice = typeof voices[number];
+type Engine = 'edge-tts' | 'piper' | 'espeak-ng';
+type Audio = { bytes: Buffer; engine: Engine; voice: string };
+const model = process.env.PIPER_CZECH_MODEL || '/opt/piper/cs_CZ-jirka-medium.onnx';
+const edgePython = env.EDGE_TTS_PYTHON || 'python3';
+const options = { timeout: 18000, windowsHide: true, maxBuffer: 1024 * 1024 };
+const schema = z.object({
   text: z.string().trim().min(1).max(1000),
-  voice: z.enum(['cs-CZ-VlastaNeural', 'cs-CZ-AntoninNeural']).optional(),
+  voice: z.enum(voices).optional(),
   engine: z.enum(['neural', 'edge-tts']).optional(),
 });
+let edgeRetryAt = 0;
+let active = false;
+let lastEngine: Engine | null = null;
+const safeError = { ok: false, error: 'neural_tts_unavailable', message: 'Český hlas je momentálně nedostupný. Zkuste to prosím znovu.' };
 
-function sanitizeForSpeech(text: string): string {
-  return text
-    .replace(/[\u0000-\u001f\u007f]/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, 1000);
+function failureKind(error: unknown): string {
+  const err = error as { code?: string | number; killed?: boolean; message?: string };
+  if (err?.killed) return 'timeout';
+  if (/403|forbidden/i.test(err?.message || '')) return 'upstream_403';
+  if (err?.code === 'ENOENT') return 'missing_dependency';
+  return 'synthesis_failed';
 }
-
-function rawErrorText(error: unknown): string {
-  if (error instanceof Error) return error.message;
-  if (typeof error === 'string') return error;
+async function available(file: string): Promise<boolean> {
+  try { return (await stat(file)).size > 0; } catch { return false; }
+}
+async function nonempty(file: string): Promise<Buffer> {
+  const bytes = await readFile(file);
+  if (bytes.length < 128) throw new Error('empty_audio');
+  return bytes;
+}
+async function synthesize(text: string, voice: Voice, log: FastifyBaseLogger): Promise<Audio> {
+  const folder = await mkdtemp(path.join(tmpdir(), 'pav-tts-'));
+  const mp3 = path.join(folder, 'speech.mp3');
+  const wav = path.join(folder, 'speech.wav');
+  const input = path.join(folder, 'input.txt');
   try {
-    return JSON.stringify(error);
-  } catch {
-    return 'unknown_error';
+    await writeFile(input, text, 'utf8');
+    // Do not probe a remote voice-list endpoint for every request.
+    if (Date.now() >= edgeRetryAt) {
+      try {
+        await run(edgePython, ['-m', 'edge_tts', '--voice', voice, '--rate=-4%', '--text=' + text, '--write-media', mp3], options);
+        const bytes = await nonempty(mp3);
+        edgeRetryAt = 0;
+        return { bytes, engine: 'edge-tts', voice };
+      } catch (error) {
+        edgeRetryAt = Date.now() + 10 * 60 * 1000;
+        log.warn({ engine: 'edge-tts', reason: failureKind(error) }, 'TTS: switching to local voice');
+      }
+    }
+    const encode = async () => {
+      await run('ffmpeg', ['-nostdin', '-hide_banner', '-loglevel', 'error', '-y', '-i', wav, '-ac', '1', '-codec:a', 'libmp3lame', '-b:a', '64k', mp3], options);
+      return nonempty(mp3);
+    };
+    try {
+      await rm(wav, { force: true });
+      await run('piper', ['-m', model, '-i', input, '-f', wav], { ...options, env: { ...process.env, OMP_NUM_THREADS: '1', OPENBLAS_NUM_THREADS: '1' } });
+      return { bytes: await encode(), engine: 'piper', voice: 'cs-CZ-Jirka' };
+    } catch (error) {
+      log.warn({ engine: 'piper', reason: failureKind(error) }, 'TTS: switching to basic local voice');
+    }
+    await rm(wav, { force: true });
+    await run('espeak-ng', ['-v', voice === 'cs-CZ-VlastaNeural' ? 'cs+f3' : 'cs', '-s', '155', '-f', input, '-w', wav], options);
+    return { bytes: await encode(), engine: 'espeak-ng', voice: 'cs-CZ' };
+  } finally {
+    await rm(folder, { recursive: true, force: true }).catch(() => undefined);
   }
 }
-
-function normalizeTtsError(error: unknown): PublicTtsError {
-  const raw = rawErrorText(error);
-  const lower = raw.toLowerCase();
-
-  if (lower.includes('edge-tts is not available') || lower.includes('enoent') || lower.includes('not found')) {
-    return {
-      error: 'edge_tts_not_installed',
-      message: 'Český hlas není na serveru dostupný.',
-      hint: 'Zkontrolujte Docker image, instalaci edge-tts a proměnnou EDGE_TTS_PYTHON=/usr/bin/python3.',
-    };
-  }
-
-  if (
-    lower.includes('403') ||
-    lower.includes('invalid response status') ||
-    lower.includes('wss://speech.platform.bing.com') ||
-    lower.includes('wssserverhandshakeerror') ||
-    lower.includes('forbidden')
-  ) {
-    return {
-      error: 'edge_tts_upstream_blocked',
-      message: 'Český hlas je dočasně nedostupný, protože externí speech služba odmítla požadavek.',
-      hint: 'Aplikace běží dál. Pro produkci je potřeba stabilní placený nebo smluvní voice provider místo bezplatného edge-tts endpointu.',
-    };
-  }
-
-  return {
-    error: 'neural_tts_unavailable',
-    message: 'Český hlas je momentálně nedostupný.',
-    hint: 'Zkontrolujte serverové logy na Renderu. Detail chyby je uložen jen v logu, neukazuje se zákazníkovi.',
-  };
-}
-
-async function hasCommand(command: string, args: string[]): Promise<boolean> {
+async function generate(text: string, voice: Voice, log: FastifyBaseLogger): Promise<Audio> {
+  active = true;
   try {
-    await execFileAsync(command, args, { timeout: 8000, windowsHide: true, maxBuffer: 1024 * 1024 * 2 });
-    return true;
-  } catch {
-    return false;
+    const audio = await synthesize(text, voice, log);
+    lastEngine = audio.engine;
+    return audio;
+  } finally {
+    active = false;
   }
 }
-
-async function findEdgeTtsCandidate(): Promise<CommandCandidate | null> {
-  for (const candidate of getEdgeTtsCandidates()) {
-    const ok = await hasCommand(candidate.command, [...candidate.baseArgs, '--list-voices']);
-    if (ok) return candidate;
-  }
-  return null;
-}
-
-async function synthesizeWithEdgeTts(text: string, filePath: string, voice: string): Promise<{ commandLabel: string }> {
-  const candidate = await findEdgeTtsCandidate();
-  if (!candidate) {
-    throw new Error('edge-tts is not available. On Render set EDGE_TTS_PYTHON=/usr/bin/python3.');
-  }
-
-  await execFileAsync(
-    candidate.command,
-    [
-      ...candidate.baseArgs,
-      '--voice', voice,
-      '--rate=-4%',
-      '--text', text,
-      '--write-media', filePath,
-    ],
-    {
-      timeout: 45000,
-      maxBuffer: 4 * 1024 * 1024,
-      windowsHide: true,
-    },
-  );
-
-  return { commandLabel: candidate.label };
-}
-
 export async function ttsRoute(app: FastifyInstance): Promise<void> {
-  app.get('/api/tts/status', async () => {
-    const edgeCandidate = await findEdgeTtsCandidate();
-    const edgeAvailable = Boolean(edgeCandidate);
-
+  app.get('/api/tts/status', async (_request, reply) => {
+    const localModel = await available(model) && await available(model + '.json');
+    const basicLocal = await available('/usr/bin/espeak-ng') && await available('/usr/bin/ffmpeg');
+    reply.header('Cache-Control', 'no-store');
     return {
-      ok: edgeAvailable,
-      preferredEngine: edgeAvailable ? 'edge-tts' : null,
-      edgeTts: {
-        ok: edgeAvailable,
-        command: edgeCandidate?.label ?? null,
-        voices: ['cs-CZ-VlastaNeural', 'cs-CZ-AntoninNeural'],
-        defaultVoice: 'cs-CZ-VlastaNeural',
-        paidApiRequired: false,
-        quality: 'natural-neural',
-      },
+      ok: localModel || basicLocal || lastEngine !== null,
+      preferredEngine: Date.now() < edgeRetryAt ? (localModel ? 'piper' : 'espeak-ng') : 'edge-tts',
+      edgeTts: { ok: lastEngine === 'edge-tts' && Date.now() >= edgeRetryAt, voices, defaultVoice: voices[0], paidApiRequired: false },
+      localTts: { piperModelPresent: localModel, basicVoicePresent: basicLocal },
+      lastSuccessfulEngine: lastEngine,
       browserFallbackDisabled: true,
-      upstreamReliability: 'best-effort-free-endpoint',
-      productionRecommendation: 'Pro živé telefonní hovory použijte stabilní voice gateway / TTS provider.',
+      upstreamReliability: 'local-fallback',
+      productionRecommendation: 'Český hlas má místní zálohu bez externího API.',
       rateArgument: '--rate=-4%',
-      note: 'Používá se pouze český Microsoft edge-tts neuralní MP3 hlas, ne browser speechSynthesis.',
     };
   });
-
   app.get('/api/tts/self-test', async (request, reply) => {
-    const folder = path.join(tmpdir(), 'prague-ai-voice-tts');
-    await mkdir(folder, { recursive: true });
-    const mp3Path = path.join(folder, `${randomUUID()}.mp3`);
-
+    reply.header('Cache-Control', 'no-store');
+    if (active) return reply.code(429).send({ ok: false, error: 'tts_busy', message: 'Hlas se právě připravuje. Zkuste to za chvíli.' });
     try {
-      const result = await synthesizeWithEdgeTts(
-        'Dobrý den, toto je test českého neuralního hlasu Vlasta.',
-        mp3Path,
-        'cs-CZ-VlastaNeural',
-      );
-      await rm(mp3Path, { force: true });
-      return { ok: true, engine: 'edge-tts', voice: 'cs-CZ-VlastaNeural', command: result.commandLabel, rateArgument: '--rate=-4%' };
+      const result = await generate('Dobrý den, toto je test českého hlasu.', voices[0], request.log);
+      return { ok: true, engine: result.engine, voice: result.voice, bytes: result.bytes.length };
     } catch (error) {
-      await rm(mp3Path, { force: true });
-      request.log.warn({ error }, 'Czech neural TTS self-test failed');
-      return reply.code(503).send({
-        ok: false,
-        ...normalizeTtsError(error),
-      });
+      request.log.warn({ reason: failureKind(error) }, 'TTS self-test failed');
+      return reply.code(503).send(safeError);
     }
   });
-
   app.post('/api/tts/czech', async (request, reply) => {
-    const parsed = ttsSchema.safeParse(request.body);
-    if (!parsed.success) {
-      return reply.code(400).send({ error: 'invalid_request', details: parsed.error.flatten() });
-    }
-
-    const text = sanitizeForSpeech(parsed.data.text);
-    const voice = parsed.data.voice ?? 'cs-CZ-VlastaNeural';
-    const folder = path.join(tmpdir(), 'prague-ai-voice-tts');
-    await mkdir(folder, { recursive: true });
-
-    const mp3Path = path.join(folder, `${randomUUID()}.mp3`);
-
+    const parsed = schema.safeParse(request.body);
+    if (!parsed.success) return reply.code(400).send({ error: 'invalid_request', message: 'Zadejte text o délce 1 až 1000 znaků.' });
+    const text = parsed.data.text.replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim();
+    if (!text) return reply.code(400).send({ error: 'invalid_request', message: 'Zadejte text.' });
+    reply.header('Cache-Control', 'no-store');
+    if (active) return reply.code(429).send({ ok: false, error: 'tts_busy', message: 'Hlas se právě připravuje. Zkuste to za chvíli.' });
     try {
-      const result = await synthesizeWithEdgeTts(text, mp3Path, voice);
-      reply.header('Content-Type', 'audio/mpeg');
-      reply.header('Cache-Control', 'no-store');
-      reply.header('X-TTS-Engine', 'edge-tts');
-      reply.header('X-TTS-Command', result.commandLabel);
-      reply.header('X-TTS-Voice', voice);
-      reply.header('X-TTS-Rate', '-4%');
-      return reply.send(createReadStream(mp3Path).on('close', () => {
-        void rm(mp3Path, { force: true });
-      }));
+      const result = await generate(text, parsed.data.voice ?? voices[0], request.log);
+      return reply.type('audio/mpeg').header('X-TTS-Engine', result.engine).header('X-TTS-Voice', result.voice).send(result.bytes);
     } catch (error) {
-      request.log.warn({ error }, 'Czech neural edge-tts failed');
-      await rm(mp3Path, { force: true });
-      return reply.code(503).send({
-        ok: false,
-        ...normalizeTtsError(error),
-      });
+      request.log.warn({ reason: failureKind(error) }, 'TTS synthesis failed');
+      return reply.code(503).send(safeError);
     }
   });
 }

@@ -40,7 +40,7 @@ async function nonempty(file: string): Promise<Buffer> {
   if (bytes.length < 128) throw new Error('empty_audio');
   return bytes;
 }
-async function synthesize(text: string, voice: Voice, log: FastifyBaseLogger): Promise<Audio> {
+async function synthesize(text: string, voice: Voice, log: FastifyBaseLogger, offlineOnly = false): Promise<Audio> {
   const folder = await mkdtemp(path.join(tmpdir(), 'pav-tts-'));
   const mp3 = path.join(folder, 'speech.mp3');
   const wav = path.join(folder, 'speech.wav');
@@ -77,10 +77,10 @@ async function synthesize(text: string, voice: Voice, log: FastifyBaseLogger): P
     await rm(folder, { recursive: true, force: true }).catch(() => undefined);
   }
 }
-async function generate(text: string, voice: Voice, log: FastifyBaseLogger): Promise<Audio> {
+async function generate(text: string, voice: Voice, log: FastifyBaseLogger, offlineOnly = false): Promise<Audio> {
   active = true;
   try {
-    const audio = await synthesize(text, voice, log);
+    const audio = await synthesize(text, voice, log, offlineOnly);
     lastEngine = audio.engine;
     return audio;
   } finally {
@@ -110,8 +110,9 @@ export async function ttsRoute(app: FastifyInstance): Promise<void> {
     reply.header('Cache-Control', 'no-store');
     if (active) return reply.code(429).send({ ok: false, error: 'tts_busy', message: 'Hlas se právě připravuje. Zkuste to za chvíli.' });
     try {
-      const result = await generate('Dobrý den, toto je test českého hlasu.', voices[0], request.log);
-      return { ok: true, engine: result.engine, voice: result.voice, bytes: result.bytes.length };
+      const offlineOnly = (request.query as { offline?: string } | undefined)?.offline === '1';
+      const result = await generate('Dobrý den, toto je test českého hlasu.', voices[0], request.log, offlineOnly);
+      return { ok: true, engine: result.engine, voice: result.voice, bytes: result.bytes.length, offlineOnly };
     } catch (error) {
       request.log.warn({ reason: failureKind(error) }, 'TTS self-test failed');
       return reply.code(503).send(safeError);
